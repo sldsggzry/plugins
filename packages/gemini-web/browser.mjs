@@ -6,6 +6,11 @@
 // attached to the page the user types into) and closes the window. The
 // profile is kept: when the cookies stop working, the same profile is
 // opened again without a window and the browser renews them itself.
+//
+// On a phone there is no desktop browser to launch, so sign-in goes
+// through the phone's own browser instead: the user opens the sign-in
+// link there, and the plugin reads the cookies from that browser's
+// DevTools endpoint on a loopback address (cookiesFromEndpoint).
 import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync } from "node:fs"
 import { createServer } from "node:net"
@@ -72,9 +77,10 @@ function freePort() {
   })
 }
 
-// cdp sends one command to the browser target and answers its result
-async function cdp(port, method, params = {}, timeout = 3000) {
-  const v = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
+// cdpAt sends one command to a browser's DevTools endpoint (a loopback
+// address like "127.0.0.1:9222") and answers its result
+async function cdpAt(endpoint, method, params = {}, timeout = 3000) {
+  const v = await fetch(`http://${endpoint}/json/version`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json())
   const url = v?.webSocketDebuggerUrl
   if (!url) throw new Error("no DevTools endpoint")
   return await new Promise((resolve, reject) => {
@@ -98,6 +104,30 @@ async function cdp(port, method, params = {}, timeout = 3000) {
       else resolve(m.result)
     }
   })
+}
+
+// cdp sends one command to the browser target and answers its result
+async function cdp(port, method, params = {}, timeout = 3000) {
+  return cdpAt(`127.0.0.1:${port}`, method, params, timeout)
+}
+
+// cookiesFromEndpoint reads the google.com cookies from a browser that
+// exposes its DevTools endpoint on a loopback address (a phone browser
+// with remote debugging on, e.g. 127.0.0.1:9222). It answers the cookies,
+// or throws a plain-language error.
+export async function cookiesFromEndpoint(endpoint) {
+  const base = String(endpoint ?? "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "")
+  if (!base) throw new Error("请填写回环地址，如 127.0.0.1:9222。")
+  let r
+  try {
+    r = await cdpAt(base, "Storage.getCookies", {}, 5000)
+  } catch (e) {
+    throw new Error(`连不上 ${base}。请确认手机浏览器已开启远程调试、正在运行并已登录 Google 账号，然后再试。`)
+  }
+  return googleCookies(r?.cookies)
 }
 
 // googleCookies keeps the cookies a request to gemini.google.com carries

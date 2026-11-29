@@ -19,24 +19,16 @@ text. Unofficial: Google can change or stop it at any time.
    "不登录使用" needs no account: Google then serves the model it gives
    visitors (3.5 Flash-Lite on 2026-11-19).
 
-   "粘贴 Cookie 登录" takes the cookies straight from a browser that
-   is already signed in to gemini.google.com. Any of these pastes works:
-   the `cookie` request header (DevTools → Network → any
-   gemini.google.com request → Copy the header), the same cookies as a
-   JSON object or as a JSON array of `{"name", "value"}` objects (what
-   cookie-export extensions produce), a Netscape cookie export, or the
-   `__Secure-1PSID` value on its own. The plugin checks them by opening
-   Gemini once. No browser window, no profile on disk; the short-lived
-   cookie is still renewed the way the app's page does it, but when
-   Google finally takes the pasted cookies as signed out there is no
-   profile to fall back to, so paste a fresh copy then.
-
-   Copy the cookies fresh: sign in to gemini.google.com in an incognito
-   window, copy `__Secure-1PSID` and `__Secure-1PSIDTS` in one go, paste
-   them, then close that window. Cookies copied from a daily browser go
-   stale within hours, and a Gemini tab left open in that browser keeps
-   rotating the values under the pasted copy, so it stops working within
-   minutes.
+   On a phone there is no desktop browser to launch, so sign in goes
+   through the phone's own browser instead: "手机浏览器登录" gives you a
+   sign-in link. Open it in the phone browser, sign in to Google and open
+   Gemini, then come back and fill in the loopback address of that
+   browser's DevTools endpoint (such as `127.0.0.1:9222` — the browser
+   needs remote debugging on). The plugin reads the google.com cookies
+   from that endpoint and checks them by opening Gemini once. No profile
+   on disk; the short-lived cookie is still renewed the way the app's
+   page does it, but when Google finally takes the cookies as signed out
+   there is no profile to fall back to, so sign in again then.
 2. **Each request** is one POST to the app's own `StreamGenerate`
    endpoint, with the whole request (system prompt, tools, every turn)
    inline as one message, in a temporary chat, so nothing is kept in your
@@ -105,7 +97,7 @@ time to start answering.
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
-- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。**粘贴 Cookie 登录**：直接贴已登录 gemini.google.com 的浏览器里复制的 Cookie（以下任一格式都行：Cookie 请求头，DevTools → Network → 任一 gemini.google.com 请求 → 复制 `cookie` 请求头；同样内容的 JSON 对象，或 `{"name", "value"}` 形式的 JSON 数组，即 Cookie 导出扩展导出的格式；Netscape 导出文件；或直接贴 `__Secure-1PSID` 的值），插件会打开一次 Gemini 验证。没有浏览器窗口、不落盘配置；短效 Cookie 仍按网页的方式续期，但彻底失效时没有配置可回退，届时重新贴一份新的。**取 Cookie 要新鲜**：用无痕窗口重新登录 gemini.google.com，把 `__Secure-1PSID` 和 `__Secure-1PSIDTS` 两个值一次复制，贴进来后把那个窗口关掉；日常浏览器里复制的值几小时就过期，开着的 Gemini 标签页还会让贴出来的值几分钟内失效。
+- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。**手机浏览器登录**：手机上没有桌面浏览器，登录走手机浏览器——先在手机浏览器打开登录链接，登录 Google 账号并打开 Gemini，再回来填回环地址（手机浏览器远程调试的地址，如 127.0.0.1:9222，浏览器需开启远程调试）。插件从该地址的 DevTools 端点读 google.com 的 Cookie，打开一次 Gemini 验证。没有浏览器窗口、不落盘配置；短效 Cookie 仍按网页的方式续期，但彻底失效时没有配置可回退，届时重新登录一次。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。

@@ -7,7 +7,7 @@
 // and given back as OpenAI tool_calls. See README.md.
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { renew, profileRoot, signIn } from "./browser.mjs"
+import { cookiesFromEndpoint, renew, profileRoot, signIn, SIGN_IN } from "./browser.mjs"
 import { GeminiError, MODELS, Session } from "./gemini.mjs"
 import { completion, sse } from "./openai.mjs"
 import { flatten } from "./prompt.mjs"
@@ -50,95 +50,7 @@ export function cookiesOf(auth) {
   }
 }
 
-// parsePastedCookie turns whatever the user pastes into a cookie jar. It
-// does not care about the format — it extracts the cookies it can find:
-//   - a Cookie header ("__Secure-1PSID=x; __Secure-1PSIDTS=y; ...", with or
-//     without a leading "Cookie:" label), as copied from DevTools Network
-//   - a JSON object ({"__Secure-1PSID": "x"}) or a {"cookie": "a=b; c=d"}
-//     wrapper (the shape gemini-web2api's cookie file uses)
-//   - a JSON array of cookie objects ([{"name": "...", "value": "..."}]),
-//     the shape cookie-export extensions produce
-//   - a Netscape cookie file (tab-separated lines, name in column 5)
-//   - a bare __Secure-1PSID value on its own
-// It answers the jar, or throws a plain-language error.
-export function parsePastedCookie(raw) {
-  const s = String(raw ?? "").trim()
-  if (!s) throw new Error("请粘贴 Cookie。")
-  const out = {}
-  const put = (name, value) => {
-    const n = String(name ?? "").trim()
-    const v = String(value ?? "").trim().replace(/^"|"$/g, "")
-    if (n && v && !/\s/.test(n)) out[n] = v
-  }
-
-  // Netscape cookie file: one cookie per line, tab-separated; the name is
-  // the 6th column and the value the 7th (0-based 5 and 6).
-  const lines = s.split(/\r?\n/)
-  const netscape = lines.filter((l) => l.split("\t").length >= 7)
-  if (netscape.length) {
-    for (const l of netscape) {
-      const cols = l.split("\t")
-      put(cols[5], cols[6])
-    }
-    if (Object.keys(out).length) return out
-  }
-
-  // JSON: an object {name: value}, an array of {name, value} objects, or a
-  // {"cookie": "a=b; c=d"} wrapper.
-  if (s.startsWith("{") || s.startsWith("[")) {
-    try {
-      const v = JSON.parse(s)
-      const collect = (o) => {
-        if (Array.isArray(o)) {
-          o.forEach(collect)
-          return
-        }
-        if (!o || typeof o !== "object") return
-        if (typeof o.name === "string" && typeof o.value === "string") {
-          put(o.name, o.value)
-          return
-        }
-        if (typeof o.cookie === "string") {
-          for (const part of o.cookie.split(";")) {
-            const eq = part.indexOf("=")
-            if (eq > 0) put(part.slice(0, eq), part.slice(eq + 1))
-          }
-          return
-        }
-        for (const [k, val] of Object.entries(o)) {
-          if (typeof val === "string") put(k, val)
-        }
-      }
-      collect(v)
-      if (Object.keys(out).length) return out
-    } catch {
-      // not valid JSON: fall through to the header scan
-    }
-  }
-
-  // Cookie header: name=value pairs separated by ";". Values may contain
-  // "=", so split on the first one; a leading "Cookie:" label is stripped.
-  const body = s.replace(/^\s*cookie\s*:\s*/i, "")
-  for (const part of body.split(";")) {
-    const eq = part.indexOf("=")
-    if (eq <= 0) continue
-    put(part.slice(0, eq), part.slice(eq + 1))
-  }
-  if (Object.keys(out).length) return out
-
-  // A bare token with no name: treat it as __Secure-1PSID. Real PSID
-  // values are long (100+ characters); the floor keeps short nonsense
-  // from being mistaken for one.
-  const bare = body.replace(/\s/g, "")
-  if (/^[A-Za-z0-9_\-~.]{40,}$/.test(bare)) {
-    out["__Secure-1PSID"] = bare
-    return out
-  }
-
-  throw new Error("没有从粘贴的内容里读出 Cookie。能用的格式：浏览器复制的 Cookie 请求头、JSON 对象或导出文件、Netscape 导出文件，或直接贴 __Secure-1PSID 的值。")
-}
-
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot } } = {}) {
+export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot, cookiesFromEndpoint } } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
   const sessions = new Map()
@@ -240,36 +152,37 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
         },
         {
           type: "api",
-          label: "粘贴 Cookie 登录",
+          label: "手机浏览器登录",
+          instructions: `手机上没有桌面浏览器，登录走手机浏览器：先在手机浏览器打开登录链接，登录 Google 账号并打开 Gemini，再回来填回环地址。登录链接：${SIGN_IN}`,
           prompts: [
             {
-              type: "password",
-              key: "cookie",
-              message: "Cookie：贴浏览器复制的 Cookie 请求头、JSON 导出或 __Secure-1PSID 的值（须含 __Secure-1PSID 和 __Secure-1PSIDTS）",
+              type: "text",
+              key: "endpoint",
+              message: "回环地址（手机浏览器远程调试的地址，如 127.0.0.1:9222）",
               validate: (v) => (v && v.trim() ? undefined : "必填"),
             },
           ],
           // no browser profile: RotateCookies still renews the short-lived
-          // cookie, but there is no profile to fall back to, so a pasted
-          // sign-in is re-pasted when Google finally takes it as signed out
+          // cookie, but there is no profile to fall back to, so a phone
+          // sign-in is re-done when Google finally takes it as signed out
           async authorize(inputs) {
-            const raw = String(inputs?.cookie ?? "").trim()
-            if (!raw) return { type: "failed", error: "请粘贴 Cookie。" }
+            const endpoint = String(inputs?.endpoint ?? "").trim()
+            if (!endpoint) return { type: "failed", error: "请填写回环地址，如 127.0.0.1:9222。" }
             let cookies
             try {
-              cookies = parsePastedCookie(raw)
+              cookies = await browser.cookiesFromEndpoint(endpoint)
             } catch (e) {
               return { type: "failed", error: String(e?.message ?? e) }
             }
             if (!cookies["__Secure-1PSID"])
-              return { type: "failed", error: "Cookie 里没有 __Secure-1PSID。请复制 __Secure-1PSID 和 __Secure-1PSIDTS 两个值（DevTools → Application → Cookies → gemini.google.com），一次贴进来。" }
+              return { type: "failed", error: "这个浏览器里没有登录 Google 账号。请先在手机浏览器里打开登录链接，登录 gemini.google.com 并打开 Gemini，再回来填回环地址。" }
             let t
             try {
               t = await new Session({ cookies, fetchImpl }).tokens({ signal: AbortSignal.timeout(20000) })
             } catch (e) {
-              return { type: "failed", error: "用这组 Cookie 打开 Gemini 失败：" + String(e?.message ?? e) + "。Cookie 可能已过期：请用无痕窗口重新登录 gemini.google.com，两个值一次复制，贴进来后把那个窗口关掉再试。" }
+              return { type: "failed", error: "用这个浏览器的登录打开 Gemini 失败：" + String(e?.message ?? e) }
             }
-            if (!t?.at) return { type: "failed", error: "Gemini 没有把这组 Cookie 当成已登录。最常见的原因是 Cookie 不新鲜：请用无痕窗口重新登录 gemini.google.com，把 __Secure-1PSID 和 __Secure-1PSIDTS 两个值一次复制，贴进来后把那个窗口关掉；日常浏览器里开着的 Gemini 标签页会让贴出来的值几分钟内失效。" }
+            if (!t?.at) return { type: "failed", error: "Gemini 没有把这个浏览器当成已登录。请确认手机浏览器里已登录 gemini.google.com，再试一次。" }
             const who = t.email || "Google 账号"
             const access = JSON.stringify({ cookies })
             return { type: "success", key: access, access, refresh: "", expires: 0, accountId: who, name: who }
@@ -332,4 +245,4 @@ export default async function GeminiWebProvider({ client } = {}) {
   return createPlugin({ client })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, GeminiError, cookiesOf, parsePastedCookie }
+export const _internal = { createPlugin, models, BASE, ID, GeminiError, cookiesOf }

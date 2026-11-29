@@ -2,7 +2,7 @@ import { test, expect } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import { Frames, GeminiError, MAX_PROMPT, MODELS, Session, clean, innerRequest, mergeSetCookie, modelHeader, outcome, pageTokens, parseModels, slug } from "./gemini.mjs"
-import { browserArgs, googleCookies, renew, signIn } from "./browser.mjs"
+import { browserArgs, cookiesFromEndpoint, googleCookies, renew, signIn } from "./browser.mjs"
 import { _internal as I, cookiesOf } from "./index.mjs"
 import plugin from "./opencode.mjs"
 
@@ -373,76 +373,74 @@ test("renewed cookies are written back to the account", async () => {
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
 })
 
-test("parsePastedCookie reads a Cookie header or a JSON object", () => {
-  expect(I.parsePastedCookie("__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid")).toEqual(COOKIES)
-  expect(I.parsePastedCookie(JSON.stringify(COOKIES))).toEqual(COOKIES)
-  // a value may carry its own "=" (base64 padding)
-  expect(I.parsePastedCookie("a=b=c; d=e")).toEqual({ a: "b=c", d: "e" })
-  // a leading "Cookie:" label is stripped
-  expect(I.parsePastedCookie("Cookie: __Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid")).toEqual(COOKIES)
-  // a JSON array of {name, value} objects (cookie-export extensions)
-  expect(
-    I.parsePastedCookie(
-      JSON.stringify([
-        { name: "__Secure-1PSID", value: "psid", domain: ".google.com" },
-        { name: "__Secure-1PSIDTS", value: "ts1", domain: ".google.com" },
-        { name: "NID", value: "nid", domain: ".google.com" },
-      ]),
-    ),
-  ).toEqual(COOKIES)
-  // a {"cookie": "..."} wrapper (gemini-web2api's cookie file shape)
-  expect(I.parsePastedCookie(JSON.stringify({ cookie: "__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid" }))).toEqual(COOKIES)
-  // a Netscape cookie file (tab-separated, name in column 5)
-  expect(
-    I.parsePastedCookie(
-      [
-        "# Netscape HTTP Cookie File",
-        ".google.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSID\tpsid",
-        ".google.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSIDTS\tts1",
-        ".google.com\tTRUE\t/\tTRUE\t1893456000\tNID\tnid",
-      ].join("\n"),
-    ),
-  ).toEqual(COOKIES)
-  // a bare __Secure-1PSID value on its own
-  expect(I.parsePastedCookie("g.a000abcdefghijklmnopqrstuvwxyz0123456789")).toEqual({
-    "__Secure-1PSID": "g.a000abcdefghijklmnopqrstuvwxyz0123456789",
-  })
-  expect(() => I.parsePastedCookie("")).toThrow("请粘贴 Cookie")
-  expect(() => I.parsePastedCookie("nonsense without equals")).toThrow()
-  expect(() => I.parsePastedCookie("{not json")).toThrow()
+test("cookiesFromEndpoint reads google.com cookies from a loopback DevTools endpoint", async () => {
+  const origFetch = globalThis.fetch
+  const origWS = globalThis.WebSocket
+  const list = [
+    { name: "__Secure-1PSID", value: "psid", domain: ".google.com", path: "/" },
+    { name: "__Secure-1PSIDTS", value: "ts1", domain: ".google.com", path: "/" },
+    { name: "NID", value: "nid", domain: ".google.com", path: "/" },
+    { name: "OTHER", value: "x", domain: ".example.com", path: "/" },
+  ]
+  globalThis.fetch = async (url) => {
+    expect(String(url)).toBe("http://127.0.0.1:9222/json/version")
+    return { json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/abc" }) }
+  }
+  globalThis.WebSocket = class {
+    constructor(url) {
+      this.url = url
+      setTimeout(() => this.onopen?.(), 0)
+    }
+    send(data) {
+      const m = JSON.parse(String(data))
+      expect(m.method).toBe("Storage.getCookies")
+      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ id: 1, result: { cookies: list } }) }), 0)
+    }
+    close() {}
+  }
+  try {
+    expect(await cookiesFromEndpoint("127.0.0.1:9222")).toEqual(COOKIES)
+    // a scheme and a trailing slash are tolerated
+    expect(await cookiesFromEndpoint("http://127.0.0.1:9222/")).toEqual(COOKIES)
+    await expect(cookiesFromEndpoint("")).rejects.toThrow("请填写回环地址")
+  } finally {
+    globalThis.fetch = origFetch
+    globalThis.WebSocket = origWS
+  }
+  // an unreachable endpoint: a clear failure
+  globalThis.fetch = async () => {
+    throw new Error("connect ECONNREFUSED")
+  }
+  try {
+    await expect(cookiesFromEndpoint("127.0.0.1:9222")).rejects.toThrow("连不上")
+  } finally {
+    globalThis.fetch = origFetch
+  }
 })
 
-test("the paste-cookie method signs in from a pasted Cookie header", async () => {
+test("the phone-browser method signs in from a loopback DevTools endpoint", async () => {
   const g = fakeGoogle()
-  const p = I.createPlugin({ fetchImpl: g })
-  const [, paste] = p.auth.methods
-  const header = "__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid"
-  const ok = await paste.authorize({ cookie: header })
+  const browser = { cookiesFromEndpoint: async (endpoint) => {
+    expect(endpoint).toBe("127.0.0.1:9222")
+    return { ...COOKIES }
+  }, signIn, renew, profileRoot: () => "/root" }
+  const p = I.createPlugin({ fetchImpl: g, browser })
+  const [, phone] = p.auth.methods
+  expect(phone.label).toBe("手机浏览器登录")
+  const ok = await phone.authorize({ endpoint: "127.0.0.1:9222" })
   expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
   expect(cookiesOf(ok)).toEqual(COOKIES)
-  // the same cookies as a JSON object, and cookiesOf also reads auth.key
-  const okJson = await paste.authorize({ cookie: JSON.stringify(COOKIES) })
-  expect(okJson).toMatchObject({ type: "success" })
-  expect(cookiesOf({ key: JSON.stringify({ cookies: COOKIES }) })).toEqual(COOKIES)
-  // the same cookies as a JSON array of {name, value} objects
-  const okArray = await paste.authorize({
-    cookie: JSON.stringify(Object.entries(COOKIES).map(([name, value]) => ({ name, value }))),
-  })
-  expect(okArray).toMatchObject({ type: "success" })
-  // the same cookies as a Netscape export
-  const okNetscape = await paste.authorize({
-    cookie: Object.entries(COOKIES)
-      .map(([name, value]) => `.google.com\tTRUE\t/\tTRUE\t1893456000\t${name}\t${value}`)
-      .join("\n"),
-  })
-  expect(okNetscape).toMatchObject({ type: "success" })
-  // no session cookie: a clear failure, not a silent visitor
-  expect(await paste.authorize({ cookie: "NID=nid" })).toMatchObject({ type: "failed" })
-  // nothing pasted at all
-  expect(await paste.authorize({ cookie: "  " })).toMatchObject({ type: "failed" })
-  // a signed-out page: the pasted cookies are not taken as signed in
-  const out = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }) })
-  expect(await out.auth.methods[1].authorize({ cookie: header })).toMatchObject({ type: "failed" })
+  // no session cookie in that browser: a clear failure, not a silent visitor
+  const noSession = I.createPlugin({ fetchImpl: g, browser: { ...browser, cookiesFromEndpoint: async () => ({ NID: "nid" }) } })
+  expect(await noSession.auth.methods[1].authorize({ endpoint: "127.0.0.1:9222" })).toMatchObject({ type: "failed" })
+  // nothing filled in
+  expect(await p.auth.methods[1].authorize({ endpoint: "  " })).toMatchObject({ type: "failed" })
+  // an unreachable endpoint: a clear failure
+  const down = I.createPlugin({ fetchImpl: g, browser: { ...browser, cookiesFromEndpoint: async () => { throw new Error("连不上 127.0.0.1:9222。") } } })
+  expect(await down.auth.methods[1].authorize({ endpoint: "127.0.0.1:9222" })).toMatchObject({ type: "failed" })
+  // a signed-out page: the browser's cookies are not taken as signed in
+  const out = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }), browser })
+  expect(await out.auth.methods[1].authorize({ endpoint: "127.0.0.1:9222" })).toMatchObject({ type: "failed" })
 })
 
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
