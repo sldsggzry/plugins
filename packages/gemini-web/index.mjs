@@ -50,38 +50,92 @@ export function cookiesOf(auth) {
   }
 }
 
-// parsePastedCookie turns what the user pastes into a cookie jar: either
-// a Cookie header ("__Secure-1PSID=x; __Secure-1PSIDTS=y; ...", as copied
-// from a browser's DevTools) or a JSON object ({"__Secure-1PSID": "x"}).
+// parsePastedCookie turns whatever the user pastes into a cookie jar. It
+// does not care about the format — it extracts the cookies it can find:
+//   - a Cookie header ("__Secure-1PSID=x; __Secure-1PSIDTS=y; ...", with or
+//     without a leading "Cookie:" label), as copied from DevTools Network
+//   - a JSON object ({"__Secure-1PSID": "x"}) or a {"cookie": "a=b; c=d"}
+//     wrapper (the shape gemini-web2api's cookie file uses)
+//   - a JSON array of cookie objects ([{"name": "...", "value": "..."}]),
+//     the shape cookie-export extensions produce
+//   - a Netscape cookie file (tab-separated lines, name in column 5)
+//   - a bare __Secure-1PSID value on its own
 // It answers the jar, or throws a plain-language error.
 export function parsePastedCookie(raw) {
   const s = String(raw ?? "").trim()
   if (!s) throw new Error("请粘贴 Cookie。")
-  if (s.startsWith("{")) {
-    let v
-    try {
-      v = JSON.parse(s)
-    } catch {
-      throw new Error("粘贴的不是有效的 JSON 对象。")
-    }
-    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("粘贴的 JSON 不是一个 Cookie 对象。")
-    const out = {}
-    for (const [k, val] of Object.entries(v)) {
-      if (typeof k === "string" && k.trim() && typeof val === "string" && val) out[k.trim()] = val
-    }
-    if (!Object.keys(out).length) throw new Error("JSON 里没有可用的 Cookie。")
-    return out
-  }
   const out = {}
-  for (const part of s.split(";")) {
+  const put = (name, value) => {
+    const n = String(name ?? "").trim()
+    const v = String(value ?? "").trim().replace(/^"|"$/g, "")
+    if (n && v && !/\s/.test(n)) out[n] = v
+  }
+
+  // Netscape cookie file: one cookie per line, tab-separated; the name is
+  // the 6th column and the value the 7th (0-based 5 and 6).
+  const lines = s.split(/\r?\n/)
+  const netscape = lines.filter((l) => l.split("\t").length >= 7)
+  if (netscape.length) {
+    for (const l of netscape) {
+      const cols = l.split("\t")
+      put(cols[5], cols[6])
+    }
+    if (Object.keys(out).length) return out
+  }
+
+  // JSON: an object {name: value}, an array of {name, value} objects, or a
+  // {"cookie": "a=b; c=d"} wrapper.
+  if (s.startsWith("{") || s.startsWith("[")) {
+    try {
+      const v = JSON.parse(s)
+      const collect = (o) => {
+        if (Array.isArray(o)) {
+          o.forEach(collect)
+          return
+        }
+        if (!o || typeof o !== "object") return
+        if (typeof o.name === "string" && typeof o.value === "string") {
+          put(o.name, o.value)
+          return
+        }
+        if (typeof o.cookie === "string") {
+          for (const part of o.cookie.split(";")) {
+            const eq = part.indexOf("=")
+            if (eq > 0) put(part.slice(0, eq), part.slice(eq + 1))
+          }
+          return
+        }
+        for (const [k, val] of Object.entries(o)) {
+          if (typeof val === "string") put(k, val)
+        }
+      }
+      collect(v)
+      if (Object.keys(out).length) return out
+    } catch {
+      // not valid JSON: fall through to the header scan
+    }
+  }
+
+  // Cookie header: name=value pairs separated by ";". Values may contain
+  // "=", so split on the first one; a leading "Cookie:" label is stripped.
+  const body = s.replace(/^\s*cookie\s*:\s*/i, "")
+  for (const part of body.split(";")) {
     const eq = part.indexOf("=")
     if (eq <= 0) continue
-    const name = part.slice(0, eq).trim()
-    const value = part.slice(eq + 1).trim()
-    if (name && value) out[name] = value
+    put(part.slice(0, eq), part.slice(eq + 1))
   }
-  if (!Object.keys(out).length) throw new Error("没有从粘贴的内容里读出 Cookie（应为 name=value; name2=value2 的形式，或一个 JSON 对象）。")
-  return out
+  if (Object.keys(out).length) return out
+
+  // A bare token with no name: treat it as __Secure-1PSID. Real PSID
+  // values are long (100+ characters); the floor keeps short nonsense
+  // from being mistaken for one.
+  const bare = body.replace(/\s/g, "")
+  if (/^[A-Za-z0-9_\-~.]{40,}$/.test(bare)) {
+    out["__Secure-1PSID"] = bare
+    return out
+  }
+
+  throw new Error("没有从粘贴的内容里读出 Cookie。能用的格式：浏览器复制的 Cookie 请求头、JSON 对象或导出文件、Netscape 导出文件，或直接贴 __Secure-1PSID 的值。")
 }
 
 export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot } } = {}) {
@@ -191,7 +245,7 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
             {
               type: "password",
               key: "cookie",
-              message: "Cookie（在已登录 gemini.google.com 的浏览器里复制的 google.com Cookie 请求头，须含 __Secure-1PSID）",
+              message: "Cookie：贴浏览器复制的 Cookie 请求头、JSON 导出或 __Secure-1PSID 的值（须含 __Secure-1PSID 和 __Secure-1PSIDTS）",
               validate: (v) => (v && v.trim() ? undefined : "必填"),
             },
           ],
@@ -208,14 +262,14 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
               return { type: "failed", error: String(e?.message ?? e) }
             }
             if (!cookies["__Secure-1PSID"])
-              return { type: "failed", error: "Cookie 里没有 __Secure-1PSID。请在已登录 gemini.google.com 的浏览器里复制完整的 Cookie 请求头。" }
+              return { type: "failed", error: "Cookie 里没有 __Secure-1PSID。请复制 __Secure-1PSID 和 __Secure-1PSIDTS 两个值（DevTools → Application → Cookies → gemini.google.com），一次贴进来。" }
             let t
             try {
               t = await new Session({ cookies, fetchImpl }).tokens({ signal: AbortSignal.timeout(20000) })
             } catch (e) {
-              return { type: "failed", error: "用这组 Cookie 打开 Gemini 失败：" + String(e?.message ?? e) }
+              return { type: "failed", error: "用这组 Cookie 打开 Gemini 失败：" + String(e?.message ?? e) + "。Cookie 可能已过期：请用无痕窗口重新登录 gemini.google.com，两个值一次复制，贴进来后把那个窗口关掉再试。" }
             }
-            if (!t?.at) return { type: "failed", error: "Gemini 没有把这组 Cookie 当成已登录。请确认 Cookie 是刚复制的，且那个浏览器已登录 gemini.google.com。" }
+            if (!t?.at) return { type: "failed", error: "Gemini 没有把这组 Cookie 当成已登录。最常见的原因是 Cookie 不新鲜：请用无痕窗口重新登录 gemini.google.com，把 __Secure-1PSID 和 __Secure-1PSIDTS 两个值一次复制，贴进来后把那个窗口关掉；日常浏览器里开着的 Gemini 标签页会让贴出来的值几分钟内失效。" }
             const who = t.email || "Google 账号"
             const access = JSON.stringify({ cookies })
             return { type: "success", key: access, access, refresh: "", expires: 0, accountId: who, name: who }

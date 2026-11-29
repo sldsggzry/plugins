@@ -378,6 +378,35 @@ test("parsePastedCookie reads a Cookie header or a JSON object", () => {
   expect(I.parsePastedCookie(JSON.stringify(COOKIES))).toEqual(COOKIES)
   // a value may carry its own "=" (base64 padding)
   expect(I.parsePastedCookie("a=b=c; d=e")).toEqual({ a: "b=c", d: "e" })
+  // a leading "Cookie:" label is stripped
+  expect(I.parsePastedCookie("Cookie: __Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid")).toEqual(COOKIES)
+  // a JSON array of {name, value} objects (cookie-export extensions)
+  expect(
+    I.parsePastedCookie(
+      JSON.stringify([
+        { name: "__Secure-1PSID", value: "psid", domain: ".google.com" },
+        { name: "__Secure-1PSIDTS", value: "ts1", domain: ".google.com" },
+        { name: "NID", value: "nid", domain: ".google.com" },
+      ]),
+    ),
+  ).toEqual(COOKIES)
+  // a {"cookie": "..."} wrapper (gemini-web2api's cookie file shape)
+  expect(I.parsePastedCookie(JSON.stringify({ cookie: "__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid" }))).toEqual(COOKIES)
+  // a Netscape cookie file (tab-separated, name in column 5)
+  expect(
+    I.parsePastedCookie(
+      [
+        "# Netscape HTTP Cookie File",
+        ".google.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSID\tpsid",
+        ".google.com\tTRUE\t/\tTRUE\t1893456000\t__Secure-1PSIDTS\tts1",
+        ".google.com\tTRUE\t/\tTRUE\t1893456000\tNID\tnid",
+      ].join("\n"),
+    ),
+  ).toEqual(COOKIES)
+  // a bare __Secure-1PSID value on its own
+  expect(I.parsePastedCookie("g.a000abcdefghijklmnopqrstuvwxyz0123456789")).toEqual({
+    "__Secure-1PSID": "g.a000abcdefghijklmnopqrstuvwxyz0123456789",
+  })
   expect(() => I.parsePastedCookie("")).toThrow("请粘贴 Cookie")
   expect(() => I.parsePastedCookie("nonsense without equals")).toThrow()
   expect(() => I.parsePastedCookie("{not json")).toThrow()
@@ -395,6 +424,18 @@ test("the paste-cookie method signs in from a pasted Cookie header", async () =>
   const okJson = await paste.authorize({ cookie: JSON.stringify(COOKIES) })
   expect(okJson).toMatchObject({ type: "success" })
   expect(cookiesOf({ key: JSON.stringify({ cookies: COOKIES }) })).toEqual(COOKIES)
+  // the same cookies as a JSON array of {name, value} objects
+  const okArray = await paste.authorize({
+    cookie: JSON.stringify(Object.entries(COOKIES).map(([name, value]) => ({ name, value }))),
+  })
+  expect(okArray).toMatchObject({ type: "success" })
+  // the same cookies as a Netscape export
+  const okNetscape = await paste.authorize({
+    cookie: Object.entries(COOKIES)
+      .map(([name, value]) => `.google.com\tTRUE\t/\tTRUE\t1893456000\t${name}\t${value}`)
+      .join("\n"),
+  })
+  expect(okNetscape).toMatchObject({ type: "success" })
   // no session cookie: a clear failure, not a silent visitor
   expect(await paste.authorize({ cookie: "NID=nid" })).toMatchObject({ type: "failed" })
   // nothing pasted at all
