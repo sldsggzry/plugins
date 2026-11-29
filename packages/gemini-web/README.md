@@ -20,15 +20,15 @@ text. Unofficial: Google can change or stop it at any time.
    visitors (3.5 Flash-Lite on 2026-11-19).
 
    On a phone there is no desktop browser to launch, so sign in goes
-   through the phone's own browser instead: "手机浏览器登录" gives you a
-   sign-in link. Open it in the phone browser, sign in to Google and open
-   Gemini, then come back and fill in the loopback address of that
-   browser's DevTools endpoint (such as `127.0.0.1:9222` — the browser
-   needs remote debugging on). The plugin reads the google.com cookies
-   from that endpoint and checks them by opening Gemini once. No profile
-   on disk; the short-lived cookie is still renewed the way the app's
-   page does it, but when Google finally takes the cookies as signed out
-   there is no profile to fall back to, so sign in again then.
+   through the phone's own browser instead: "手机浏览器登录" shows a
+   sign-in link first. Open it in the phone browser, sign in to Google
+   and open Gemini, and the plugin reads the google.com cookies from
+   that browser's DevTools endpoint (`127.0.0.1:9222` — the browser
+   needs remote debugging on) and checks them by opening Gemini once.
+   No loopback address to type in, no profile on disk; the short-lived
+   cookie is still renewed the way the app's page does it, but when
+   Google finally takes the cookies as signed out there is no profile
+   to fall back to, so sign in again then.
 2. **Each request** is one POST to the app's own `StreamGenerate`
    endpoint, with the whole request (system prompt, tools, every turn)
    inline as one message, in a temporary chat, so nothing is kept in your
@@ -97,7 +97,7 @@ time to start answering.
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
-- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。**手机浏览器登录**：手机上没有桌面浏览器，登录走手机浏览器——先在手机浏览器打开登录链接，登录 Google 账号并打开 Gemini，再回来填回环地址（手机浏览器远程调试的地址，如 127.0.0.1:9222，浏览器需开启远程调试）。插件从该地址的 DevTools 端点读 google.com 的 Cookie，打开一次 Gemini 验证。没有浏览器窗口、不落盘配置；短效 Cookie 仍按网页的方式续期，但彻底失效时没有配置可回退，届时重新登录一次。
+- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。**手机浏览器登录**：手机上没有桌面浏览器，登录走手机浏览器——先给登录链接，在手机浏览器里打开并登录 Google 账号、打开 Gemini，插件自动从该浏览器的 DevTools 端点（127.0.0.1:9222，浏览器需开启远程调试）读 google.com 的 Cookie，打开一次 Gemini 验证，不用再填回环地址。没有浏览器窗口、不落盘配置；短效 Cookie 仍按网页的方式续期，但彻底失效时没有配置可回退，届时重新登录一次。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。

@@ -50,7 +50,7 @@ export function cookiesOf(auth) {
   }
 }
 
-export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot, cookiesFromEndpoint } } = {}) {
+export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot, cookiesFromEndpoint }, phoneWaitMs = 180000, phonePollMs = 3000 } = {}) {
   // one Session per account, kept across requests so the page's tokens
   // and the account's model list are read once, not per request
   const sessions = new Map()
@@ -151,42 +151,53 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           }),
         },
         {
-          type: "api",
+          // Magpie 只在 oauth 方法上把 url 当成可点的链接放在说明上方；
+          // api 方法的 instructions 不会先显示，只剩输入框，用户看不到链接。
+          // 所以手机登录也走 oauth + auto：链接先给出来，callback 再轮询
+          // 回环地址等用户在浏览器里登录完，登录态一到就自动读回来，不用再填地址。
+          type: "oauth",
           label: "手机浏览器登录",
-          instructions: `手机上没有桌面浏览器，登录走手机浏览器：先在手机浏览器打开登录链接，登录 Google 账号并打开 Gemini，再回来填回环地址。登录链接：${SIGN_IN}`,
-          prompts: [
-            {
-              type: "text",
-              key: "endpoint",
-              message: "回环地址（手机浏览器远程调试的地址，如 127.0.0.1:9222）",
-              validate: (v) => (v && v.trim() ? undefined : "必填"),
+          authorize: async () => ({
+            url: SIGN_IN,
+            method: "auto",
+            instructions: "点上方链接，在手机浏览器里登录 Google 账号并打开 Gemini。确认手机浏览器已开启远程调试（回环地址 127.0.0.1:9222），登录后插件会自动读取登录态，不用再填地址。",
+            callback: async (_code, { signal } = {}) => {
+              const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+              const deadline = Date.now() + phoneWaitMs
+              let everConnected = false
+              while (Date.now() < deadline) {
+                if (signal?.aborted) return { type: "failed", error: "登录已取消" }
+                let cookies
+                try {
+                  cookies = await browser.cookiesFromEndpoint("127.0.0.1:9222")
+                  everConnected = true
+                } catch {
+                  await sleep(phonePollMs)
+                  continue
+                }
+                if (!cookies["__Secure-1PSID"]) {
+                  await sleep(phonePollMs)
+                  continue
+                }
+                let t
+                try {
+                  t = await new Session({ cookies, fetchImpl }).tokens({ signal: AbortSignal.timeout(20000) })
+                } catch (e) {
+                  return { type: "failed", error: "用这个浏览器的登录打开 Gemini 失败：" + String(e?.message ?? e) }
+                }
+                if (!t?.at) {
+                  await sleep(phonePollMs)
+                  continue
+                }
+                const who = t.email || "Google 账号"
+                const access = JSON.stringify({ cookies })
+                return { type: "success", key: access, access, refresh: "", expires: 0, accountId: who, name: who }
+              }
+              if (!everConnected)
+                return { type: "failed", error: "连不上 127.0.0.1:9222。请确认手机浏览器已开启远程调试并正在运行，再试一次。" }
+              return { type: "failed", error: "浏览器里没有登录 Google 账号。请确认已在手机浏览器登录并打开 Gemini，再试一次。" }
             },
-          ],
-          // no browser profile: RotateCookies still renews the short-lived
-          // cookie, but there is no profile to fall back to, so a phone
-          // sign-in is re-done when Google finally takes it as signed out
-          async authorize(inputs) {
-            const endpoint = String(inputs?.endpoint ?? "").trim()
-            if (!endpoint) return { type: "failed", error: "请填写回环地址，如 127.0.0.1:9222。" }
-            let cookies
-            try {
-              cookies = await browser.cookiesFromEndpoint(endpoint)
-            } catch (e) {
-              return { type: "failed", error: String(e?.message ?? e) }
-            }
-            if (!cookies["__Secure-1PSID"])
-              return { type: "failed", error: "这个浏览器里没有登录 Google 账号。请先在手机浏览器里打开登录链接，登录 gemini.google.com 并打开 Gemini，再回来填回环地址。" }
-            let t
-            try {
-              t = await new Session({ cookies, fetchImpl }).tokens({ signal: AbortSignal.timeout(20000) })
-            } catch (e) {
-              return { type: "failed", error: "用这个浏览器的登录打开 Gemini 失败：" + String(e?.message ?? e) }
-            }
-            if (!t?.at) return { type: "failed", error: "Gemini 没有把这个浏览器当成已登录。请确认手机浏览器里已登录 gemini.google.com，再试一次。" }
-            const who = t.email || "Google 账号"
-            const access = JSON.stringify({ cookies })
-            return { type: "success", key: access, access, refresh: "", expires: 0, accountId: who, name: who }
-          },
+          }),
         },
         {
           type: "oauth",

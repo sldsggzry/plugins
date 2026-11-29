@@ -418,7 +418,7 @@ test("cookiesFromEndpoint reads google.com cookies from a loopback DevTools endp
   }
 })
 
-test("the phone-browser method signs in from a loopback DevTools endpoint", async () => {
+test("the phone-browser method shows the sign-in link first and reads the login from a loopback DevTools endpoint", async () => {
   const g = fakeGoogle()
   const browser = { cookiesFromEndpoint: async (endpoint) => {
     expect(endpoint).toBe("127.0.0.1:9222")
@@ -426,21 +426,24 @@ test("the phone-browser method signs in from a loopback DevTools endpoint", asyn
   }, signIn, renew, profileRoot: () => "/root" }
   const p = I.createPlugin({ fetchImpl: g, browser })
   const [, phone] = p.auth.methods
+  expect(phone.type).toBe("oauth")
   expect(phone.label).toBe("手机浏览器登录")
-  const ok = await phone.authorize({ endpoint: "127.0.0.1:9222" })
+  const auth = await phone.authorize()
+  expect(auth.method).toBe("auto")
+  expect(auth.url).toContain("accounts.google.com/ServiceLogin")
+  expect(auth.instructions).toContain("127.0.0.1:9222")
+  const ok = await auth.callback()
   expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
   expect(cookiesOf(ok)).toEqual(COOKIES)
   // no session cookie in that browser: a clear failure, not a silent visitor
-  const noSession = I.createPlugin({ fetchImpl: g, browser: { ...browser, cookiesFromEndpoint: async () => ({ NID: "nid" }) } })
-  expect(await noSession.auth.methods[1].authorize({ endpoint: "127.0.0.1:9222" })).toMatchObject({ type: "failed" })
-  // nothing filled in
-  expect(await p.auth.methods[1].authorize({ endpoint: "  " })).toMatchObject({ type: "failed" })
+  const noSession = I.createPlugin({ fetchImpl: g, browser: { ...browser, cookiesFromEndpoint: async () => ({ NID: "nid" }) }, phoneWaitMs: 30, phonePollMs: 10 })
+  expect(await (await noSession.auth.methods[1].authorize()).callback()).toMatchObject({ type: "failed" })
   // an unreachable endpoint: a clear failure
-  const down = I.createPlugin({ fetchImpl: g, browser: { ...browser, cookiesFromEndpoint: async () => { throw new Error("连不上 127.0.0.1:9222。") } } })
-  expect(await down.auth.methods[1].authorize({ endpoint: "127.0.0.1:9222" })).toMatchObject({ type: "failed" })
+  const down = I.createPlugin({ fetchImpl: g, browser: { ...browser, cookiesFromEndpoint: async () => { throw new Error("连不上 127.0.0.1:9222。") } }, phoneWaitMs: 30, phonePollMs: 10 })
+  expect(await (await down.auth.methods[1].authorize()).callback()).toMatchObject({ type: "failed", error: expect.stringContaining("连不上") })
   // a signed-out page: the browser's cookies are not taken as signed in
-  const out = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }), browser })
-  expect(await out.auth.methods[1].authorize({ endpoint: "127.0.0.1:9222" })).toMatchObject({ type: "failed" })
+  const out = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }), browser, phoneWaitMs: 30, phonePollMs: 10 })
+  expect(await (await out.auth.methods[1].authorize()).callback()).toMatchObject({ type: "failed" })
 })
 
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
