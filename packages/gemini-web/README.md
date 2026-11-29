@@ -18,6 +18,15 @@ text. Unofficial: Google can change or stop it at any time.
 
    "不登录使用" needs no account: Google then serves the model it gives
    visitors (3.5 Flash-Lite on 2026-11-19).
+
+   "粘贴 Cookie 登录" takes the Cookie header straight from a browser that
+   is already signed in to gemini.google.com (DevTools → Network → any
+   gemini.google.com request → Copy the `cookie` request header), or the
+   same cookies as a JSON object. The plugin checks them by opening Gemini
+   once. No browser window, no profile on disk; the short-lived cookie is
+   still renewed the way the app's page does it, but when Google finally
+   takes the pasted cookies as signed out there is no profile to fall back
+   to, so paste a fresh copy then.
 2. **Each request** is one POST to the app's own `StreamGenerate`
    endpoint, with the whole request (system prompt, tools, every turn)
    inline as one message, in a temporary chat, so nothing is kept in your
@@ -86,7 +95,7 @@ time to start answering.
 
 **这不是 Google 的 Gemini API**，而是 Gemini 网页版（gemini.google.com），按网页自己的方式调用。只支持文本，客户端的工具以文本方式调用。非官方，Google 随时可能改动。
 
-- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。
+- **登录**：在插件自己的 Chrome 配置（不影响你平时的浏览器）里，由你自己登录 Google 账号；插件不接触密码，登录后通过本机 127.0.0.1 的 DevTools 读取 google.com 的 Cookie 并关闭窗口。也可以不登录，以访客使用（目前是 3.5 Flash-Lite）。**粘贴 Cookie 登录**：直接贴已登录 gemini.google.com 的浏览器里复制的 google.com Cookie 请求头（DevTools → Network → 任一 gemini.google.com 请求 → 复制 `cookie` 请求头），或同样内容的 JSON 对象；插件会打开一次 Gemini 验证。没有浏览器窗口、不落盘配置；短效 Cookie 仍按网页的方式续期，但彻底失效时没有配置可回退，届时重新贴一份新的。
 - **请求**：每个请求是对网页版 `StreamGenerate` 的一次 POST，整段请求放进一条消息，用临时对话（不进 Gemini 历史），边生成边返回。页面令牌缓存 15 分钟，不会每次请求都去取。没有本地后端、没有文件上传、没有重试等待。
 - **保持登录**：Google 回复里更新的 Cookie 会存回账号；每十分钟按网页的方式续期；失效时先续期，再无窗口地打开同一个配置让 Chrome 自己续期，都不行才请你重新登录。
 - **模型**：登录后读取你账号自己的模型选择器（`otAQ7b`）。

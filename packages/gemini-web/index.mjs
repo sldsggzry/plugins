@@ -36,15 +36,52 @@ function models(table) {
   return out
 }
 
-// cookiesOf reads an account's stored sign-in; anonymous has none
+// cookiesOf reads an account's stored sign-in; anonymous has none. An
+// oauth sign-in keeps the jar in auth.access; an api sign-in (a pasted
+// Cookie) keeps the same JSON in auth.key.
 export function cookiesOf(auth) {
-  if (!auth?.access || auth.access === ANONYMOUS) return null
+  const raw = auth?.access ?? auth?.key
+  if (!raw || raw === ANONYMOUS) return null
   try {
-    const v = JSON.parse(auth.access)
+    const v = JSON.parse(raw)
     return v?.cookies && typeof v.cookies === "object" ? v.cookies : null
   } catch {
     return null
   }
+}
+
+// parsePastedCookie turns what the user pastes into a cookie jar: either
+// a Cookie header ("__Secure-1PSID=x; __Secure-1PSIDTS=y; ...", as copied
+// from a browser's DevTools) or a JSON object ({"__Secure-1PSID": "x"}).
+// It answers the jar, or throws a plain-language error.
+export function parsePastedCookie(raw) {
+  const s = String(raw ?? "").trim()
+  if (!s) throw new Error("请粘贴 Cookie。")
+  if (s.startsWith("{")) {
+    let v
+    try {
+      v = JSON.parse(s)
+    } catch {
+      throw new Error("粘贴的不是有效的 JSON 对象。")
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("粘贴的 JSON 不是一个 Cookie 对象。")
+    const out = {}
+    for (const [k, val] of Object.entries(v)) {
+      if (typeof k === "string" && k.trim() && typeof val === "string" && val) out[k.trim()] = val
+    }
+    if (!Object.keys(out).length) throw new Error("JSON 里没有可用的 Cookie。")
+    return out
+  }
+  const out = {}
+  for (const part of s.split(";")) {
+    const eq = part.indexOf("=")
+    if (eq <= 0) continue
+    const name = part.slice(0, eq).trim()
+    const value = part.slice(eq + 1).trim()
+    if (name && value) out[name] = value
+  }
+  if (!Object.keys(out).length) throw new Error("没有从粘贴的内容里读出 Cookie（应为 name=value; name2=value2 的形式，或一个 JSON 对象）。")
+  return out
 }
 
 export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, browser = { signIn, renew, profileRoot } } = {}) {
@@ -148,6 +185,43 @@ export function createPlugin({ client, fetchImpl = globalThis.fetch, newId, brow
           }),
         },
         {
+          type: "api",
+          label: "粘贴 Cookie 登录",
+          prompts: [
+            {
+              type: "password",
+              key: "cookie",
+              message: "Cookie（在已登录 gemini.google.com 的浏览器里复制的 google.com Cookie 请求头，须含 __Secure-1PSID）",
+              validate: (v) => (v && v.trim() ? undefined : "必填"),
+            },
+          ],
+          // no browser profile: RotateCookies still renews the short-lived
+          // cookie, but there is no profile to fall back to, so a pasted
+          // sign-in is re-pasted when Google finally takes it as signed out
+          async authorize(inputs) {
+            const raw = String(inputs?.cookie ?? "").trim()
+            if (!raw) return { type: "failed", error: "请粘贴 Cookie。" }
+            let cookies
+            try {
+              cookies = parsePastedCookie(raw)
+            } catch (e) {
+              return { type: "failed", error: String(e?.message ?? e) }
+            }
+            if (!cookies["__Secure-1PSID"])
+              return { type: "failed", error: "Cookie 里没有 __Secure-1PSID。请在已登录 gemini.google.com 的浏览器里复制完整的 Cookie 请求头。" }
+            let t
+            try {
+              t = await new Session({ cookies, fetchImpl }).tokens({ signal: AbortSignal.timeout(20000) })
+            } catch (e) {
+              return { type: "failed", error: "用这组 Cookie 打开 Gemini 失败：" + String(e?.message ?? e) }
+            }
+            if (!t?.at) return { type: "failed", error: "Gemini 没有把这组 Cookie 当成已登录。请确认 Cookie 是刚复制的，且那个浏览器已登录 gemini.google.com。" }
+            const who = t.email || "Google 账号"
+            const access = JSON.stringify({ cookies })
+            return { type: "success", key: access, access, refresh: "", expires: 0, accountId: who, name: who }
+          },
+        },
+        {
           type: "oauth",
           label: "不登录使用",
           authorize: async () => ({
@@ -204,4 +278,4 @@ export default async function GeminiWebProvider({ client } = {}) {
   return createPlugin({ client })
 }
 
-export const _internal = { createPlugin, models, BASE, ID, GeminiError }
+export const _internal = { createPlugin, models, BASE, ID, GeminiError, cookiesOf, parsePastedCookie }

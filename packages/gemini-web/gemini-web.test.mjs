@@ -373,11 +373,42 @@ test("renewed cookies are written back to the account", async () => {
   expect(cookiesOf(last.body)["__Secure-1PSIDTS"]).toBe("ts7")
 })
 
+test("parsePastedCookie reads a Cookie header or a JSON object", () => {
+  expect(I.parsePastedCookie("__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid")).toEqual(COOKIES)
+  expect(I.parsePastedCookie(JSON.stringify(COOKIES))).toEqual(COOKIES)
+  // a value may carry its own "=" (base64 padding)
+  expect(I.parsePastedCookie("a=b=c; d=e")).toEqual({ a: "b=c", d: "e" })
+  expect(() => I.parsePastedCookie("")).toThrow("请粘贴 Cookie")
+  expect(() => I.parsePastedCookie("nonsense without equals")).toThrow()
+  expect(() => I.parsePastedCookie("{not json")).toThrow()
+})
+
+test("the paste-cookie method signs in from a pasted Cookie header", async () => {
+  const g = fakeGoogle()
+  const p = I.createPlugin({ fetchImpl: g })
+  const [, paste] = p.auth.methods
+  const header = "__Secure-1PSID=psid; __Secure-1PSIDTS=ts1; NID=nid"
+  const ok = await paste.authorize({ cookie: header })
+  expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
+  expect(cookiesOf(ok)).toEqual(COOKIES)
+  // the same cookies as a JSON object, and cookiesOf also reads auth.key
+  const okJson = await paste.authorize({ cookie: JSON.stringify(COOKIES) })
+  expect(okJson).toMatchObject({ type: "success" })
+  expect(cookiesOf({ key: JSON.stringify({ cookies: COOKIES }) })).toEqual(COOKIES)
+  // no session cookie: a clear failure, not a silent visitor
+  expect(await paste.authorize({ cookie: "NID=nid" })).toMatchObject({ type: "failed" })
+  // nothing pasted at all
+  expect(await paste.authorize({ cookie: "  " })).toMatchObject({ type: "failed" })
+  // a signed-out page: the pasted cookies are not taken as signed in
+  const out = I.createPlugin({ fetchImpl: fakeGoogle({ page: () => PAGE("") }) })
+  expect(await out.auth.methods[1].authorize({ cookie: header })).toMatchObject({ type: "failed" })
+})
+
 test("the sign-in method signs in through the browser and names the account by its email", async () => {
   const g = fakeGoogle()
   const browser = { profileRoot: () => "/root", signIn: async () => ({ ...COOKIES }), renew: async () => null }
   const p = I.createPlugin({ fetchImpl: g, browser })
-  const [google, visitor] = p.auth.methods
+  const [google, , visitor] = p.auth.methods
   const ok = await (await google.authorize()).callback()
   expect(ok).toMatchObject({ type: "success", accountId: "someone@example.com" })
   expect(ok.refresh.startsWith("/root/")).toBe(true)
